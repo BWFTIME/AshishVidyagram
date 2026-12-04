@@ -7,8 +7,13 @@
 <meta name="referrer" content="no-referrer">
 <title>L2R STUDY — Vidyagram Batches</title>
 <meta name="description" content="L2R STUDY Vidyagram batches, lectures and notes">
+<link rel="icon" type="image/jpeg" href="https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg">
+<link rel="apple-touch-icon" href="https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg">
 <meta property="og:title" content="L2R STUDY">
 <meta property="og:description" content="L2R STUDY Vidyagram batches, lectures and notes">
+<meta property="og:image" content="https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -27,6 +32,7 @@ svg{display:block;flex:0 0 auto}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 /* brand bar (list page) */
 .brandbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:12px;height:52px;padding:0 16px;background:#000;border-bottom:1px solid var(--line)}
+.brandbar .logo{width:30px;height:30px;border-radius:8px;object-fit:cover;border:1px solid rgba(232,184,74,.45);flex:0 0 30px}
 .brandbar b{font-size:15px;font-weight:700;letter-spacing:.32em;color:var(--gold)}
 .brandbar .dia{width:9px;height:9px;background:var(--gold);transform:rotate(45deg);border-radius:2px}
 .brandbar .dot{width:8px;height:8px;border-radius:50%;background:#19c37d;box-shadow:0 0 10px #19c37d}
@@ -134,8 +140,8 @@ body.lock{overflow:hidden}
 #join.out{opacity:0;pointer-events:none}
 .jcard{position:relative;width:100%;max-width:380px;text-align:center;padding:30px 22px 20px;border-radius:26px;background:linear-gradient(165deg,#1a1710,#0e0d12);border:1px solid #3a2f12;box-shadow:0 30px 70px -20px #000,0 0 60px -30px #e8b84a}
 .jx{position:absolute;top:12px;right:12px;width:38px;height:38px;border-radius:50%;border:1px solid #35290e;background:#120f08;color:#e3cf94;font-size:16px;display:grid;place-items:center}
-.jlogo{width:56px;height:56px;margin:0 auto 12px;border-radius:16px;display:grid;place-items:center;background:linear-gradient(135deg,var(--gold2),var(--gold3));box-shadow:0 10px 28px -10px #e8b84a}
-.jlogo i{width:16px;height:16px;transform:rotate(45deg);background:#140f04;border-radius:3px}
+.jlogo{width:72px;height:72px;margin:0 auto 12px;border-radius:18px;overflow:hidden;border:2px solid rgba(232,184,74,.55);background:#120f08;box-shadow:0 10px 28px -10px #e8b84a}
+.jlogo img{width:100%;height:100%;object-fit:cover;display:block}
 .jbrand{font-family:"Cinzel",Georgia,serif;font-weight:800;letter-spacing:.3em;font-size:14px;color:var(--gold)}
 #join h2{font-size:22px;font-weight:800;margin:8px 0 6px;color:#fff6dc}
 #join p{color:var(--muted);font-size:14px;margin-bottom:16px}
@@ -180,7 +186,7 @@ body.lock{overflow:hidden}
 <div id="join" role="dialog" aria-modal="true" aria-labelledby="jt">
   <div class="jcard">
     <button class="jx" id="jclose" aria-label="Close">&#10005;</button>
-    <div class="jlogo"><i></i></div>
+    <div class="jlogo"><img src="https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg" alt="L2R STUDY"></div>
     <div class="jbrand">L2R STUDY</div>
     <h2 id="jt">Hamare saath jud jao</h2>
     <p>Naye mock tests, updates aur study material sabse pehle paane ke liye channel join karo.</p>
@@ -192,14 +198,10 @@ body.lock{overflow:hidden}
 
 <script>
 (function () {
+  const BRAND_IMG = 'https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg';
   const LINKS = [
     ['WhatsApp Group', 'https://whatsapp.com/channel/0029VbCOwsiGpLHMwYEiHK3w'],
     ['Telegram Channel', 'https://t.me/+Jlp6eWIQqDU4NzM1']
-  ];
-  const WORKERS = [
-    'https://player2.lbhub405.workers.dev',
-    'https://player.lbhub1.workers.dev',
-    'https://player.lbhub.workers.dev'
   ];
 
   const $ = (s) => document.querySelector(s);
@@ -234,10 +236,17 @@ body.lock{overflow:hidden}
     let id = '';
     try { id = localStorage.getItem('device_id') || ''; } catch (e) {}
     if (!id) {
+      try {
+        const m = document.cookie.match(/(?:^|;\s*)device_id=([^;]+)/);
+        if (m) id = decodeURIComponent(m[1]);
+      } catch (e) {}
+    }
+    if (!id) {
       const hex = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
       id = 'device-' + hex;
-      try { localStorage.setItem('device_id', id); } catch (e) {}
     }
+    try { localStorage.setItem('device_id', id); } catch (e) {}
+    try { document.cookie = 'device_id=' + encodeURIComponent(id) + '; path=/; max-age=31536000; SameSite=Lax'; } catch (e) {}
     return id;
   }
 
@@ -356,6 +365,7 @@ body.lock{overflow:hidden}
           duration: fmtDur(c.duration),
           live: c.isLive === true,
           thumb: /^https?:\/\//i.test(String(c.image || '').trim()) ? String(c.image).trim() : '',
+          directLink: /^https?:\/\//i.test(String(c.class_link || c.link || '').trim()) ? String(c.class_link || c.link).trim() : '',
           topic: (c.topic && c.topic.topicName) || (c.section && c.section.sectionName) || '',
           subTopic: (c.subTopic && c.subTopic.subTopicName) || '',
           pdfs,
@@ -803,27 +813,24 @@ body.lock{overflow:hidden}
       `<div class="page"><div class="panel"><h2 class="stitle">Load nahi hua</h2><p class="msg" style="color:var(--red)">${esc(msg)}</p><button class="btn" data-act="reload">Retry</button></div></div>`;
   }
 
-  function renderKeyGate(backHref, title, onSuccess) {
-    app.innerHTML =
-      hdr(backHref, title) +
-      `<div class="page">
-        <div class="kcard">
-          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;color:var(--gold)">${ic('key', 22)}<b>Access Verification Required</b></div>
-          <h2>Video / PDF Unlock Karo</h2>
-          <p>Is lecture ya PDF ko chalane ke liye 1-baari key verify karni hogi (24 ghante valid rehti hai). Step 1 par click karke key generate karo, phir Step 2 me key paste karke Verify dabao.</p>
-          <div class="kacts" style="margin-bottom:14px">
-            <button class="btn gold" id="kgen">1. Generate Key Link</button>
-          </div>
-          <div id="kgenmsg" style="font-size:13px;color:var(--gold2);margin-bottom:12px"></div>
-          <input id="kinput" type="text" placeholder="2. Yahan generated key paste karo..." autocomplete="off">
-          <div class="kacts">
-            <button class="btn" id="kver">Verify &amp; Open</button>
-            <button class="btn ghost" id="kpaste">Paste</button>
-          </div>
-          <div id="kvermsg" style="font-size:13px;color:var(--red);margin-top:10px"></div>
-        </div>
-      </div>`;
+  function keyCardHtml() {
+    return `<div class="kcard" id="keybox">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;color:var(--gold)">${ic('key', 22)}<b>Vidyagram Server Unlock Required (24h)</b></div>
+      <p>Vidyagram server is browser ke liye 1-baari verification maang raha hai. Verify karne ke baad upar video aur neeche sabhi PDFs turant chal jayenge.</p>
+      <div class="kacts" style="margin-bottom:12px">
+        <button class="btn gold sm" id="kgen">1. Get Verification Key</button>
+      </div>
+      <div id="kgenmsg" style="font-size:13px;color:var(--gold2);margin-bottom:10px"></div>
+      <input id="kinput" type="text" placeholder="2. Yahan verification key paste karo..." autocomplete="off">
+      <div class="kacts">
+        <button class="btn sm" id="kver">Verify &amp; Play</button>
+        <button class="btn sm ghost" id="kpaste">Paste</button>
+      </div>
+      <div id="kvermsg" style="font-size:13px;color:var(--red);margin-top:10px"></div>
+    </div>`;
+  }
 
+  function bindKeyCard(onSuccess) {
     const devId = getDeviceId();
     const genBtn = $('#kgen');
     const genMsg = $('#kgenmsg');
@@ -831,6 +838,7 @@ body.lock{overflow:hidden}
     const verBtn = $('#kver');
     const verMsg = $('#kvermsg');
     const pasteBtn = $('#kpaste');
+    if (!genBtn || !verBtn || !kInput) return;
 
     genBtn.addEventListener('click', async () => {
       genBtn.disabled = true;
@@ -881,7 +889,7 @@ body.lock{overflow:hidden}
         });
         if (res.error) throw new Error(res.error);
         verMsg.style.color = 'var(--green)';
-        verMsg.textContent = 'Verified! Content load ho raha hai...';
+        verMsg.textContent = 'Verified! Video aur PDF load ho raha hai...';
         onSuccess();
       } catch (e) {
         verMsg.style.color = 'var(--red)';
@@ -891,6 +899,13 @@ body.lock{overflow:hidden}
     });
   }
 
+  function renderKeyGate(backHref, title, onSuccess) {
+    app.innerHTML =
+      hdr(backHref, title) +
+      `<div class="page">${keyCardHtml()}</div>`;
+    bindKeyCard(onSuccess);
+  }
+
   /* ---------- Views: Batches List ---------- */
   let lq = '';
   let lshown = 24;
@@ -898,9 +913,10 @@ body.lock{overflow:hidden}
   function bcard(b, n) {
     const href = '#/b/' + enc(b.id);
     const tone = n % 2 ? 'blue' : 'red';
+    const img = b.banner || BRAND_IMG;
     return `<div class="bc ${tone}">
       <div class="bl"><i></i>L2R STUDY</div>
-      ${b.banner ? `<img class="bimg" loading="lazy" referrerpolicy="no-referrer" src="${esc(b.banner)}" alt="" data-orig="${esc(b.banner)}" onerror="if(!this.dataset.px){this.dataset.px='1';this.src='/api/vd/proxy?url='+encodeURIComponent(this.dataset.orig);}else{this.remove();}">` : ''}
+      <img class="bimg" loading="lazy" referrerpolicy="no-referrer" src="${esc(img)}" alt="" data-orig="${esc(img)}" data-fb="${esc(BRAND_IMG)}" onerror="if(!this.dataset.px&&this.dataset.orig!==this.dataset.fb){this.dataset.px='1';this.src='/api/vd/proxy?url='+encodeURIComponent(this.dataset.orig);}else if(this.src!==this.dataset.fb){this.src=this.dataset.fb;}">
       <h3>${esc(b.title)}</h3>
       <a class="enter" href="${href}">${PLAYF} Enter Batch</a>
     </div>`;
@@ -923,7 +939,7 @@ body.lock{overflow:hidden}
     const err = BATCHES_ERR
       ? `<div class="warn"><b>Batches load nahi ho paaye:</b> ${esc(BATCHES_ERR.message)}<div class="row"><button class="btn sm" data-act="retryList">Retry</button></div></div>`
       : '';
-    app.innerHTML = `<div class="brandbar"><span class="dia"></span><b>L2R STUDY</b><span class="dot"></span><span class="sub">Vidyagram</span></div>
+    app.innerHTML = `<div class="brandbar"><img class="logo" src="${BRAND_IMG}" alt="L2R STUDY"><b>L2R STUDY</b><span class="dot"></span><span class="sub">Vidyagram</span></div>
       <div class="plist">
         <div class="sin2">${ic('search')}<input id="bs" value="${esc(lq)}" placeholder="Search Vidyagram batches..." autocomplete="off"></div>
         ${err}
@@ -976,9 +992,10 @@ body.lock{overflow:hidden}
     const qs = pathArr && pathArr.length ? '?path=' + enc(JSON.stringify(pathArr)) : '';
     const href = `#/b/${enc(courseId)}/c/${enc(c.id)}${qs}`;
     const meta = [c.teacher, c.pdfs && c.pdfs.length ? c.pdfs.length + ' PDF' : ''].filter(Boolean).join(' • ');
+    const img = c.thumb || BRAND_IMG;
     return `<a class="lc" href="${href}">
       <span class="th">
-        ${c.thumb ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(c.thumb)}" alt="" data-orig="${esc(c.thumb)}" onerror="if(!this.dataset.px){this.dataset.px='1';this.src='/api/vd/proxy?url='+encodeURIComponent(this.dataset.orig);}else{this.remove();}">` : ''}
+        <img loading="lazy" referrerpolicy="no-referrer" src="${esc(img)}" alt="" data-orig="${esc(img)}" data-fb="${esc(BRAND_IMG)}" onerror="if(!this.dataset.px&&this.dataset.orig!==this.dataset.fb){this.dataset.px='1';this.src='/api/vd/proxy?url='+encodeURIComponent(this.dataset.orig);}else if(this.src!==this.dataset.fb){this.src=this.dataset.fb;}">
         <span class="pl">${PLAYF}</span>
         ${c.duration ? `<span class="dur">${esc(c.duration)}</span>` : ''}
       </span>
@@ -1146,19 +1163,23 @@ body.lock{overflow:hidden}
     const folderClass = sib.find((x) => x.id === classId) || null;
     const idx = folderClass ? sib.indexOf(folderClass) : -1;
 
-    let details;
-    try {
-      details = await loadClassDetails(courseId, classId);
-    } catch (e) {
-      if (tok !== navTok) return;
-      if (e.status === 511) {
-        renderKeyGate(backHref, (folderClass && folderClass.title) || 'Lecture', () => {
-          viewClass(courseId, classId, pathArr);
-        });
-        return;
+    let details = {};
+    let needsKey = false;
+    if (folderClass && folderClass.directLink) {
+      details = { Title: folderClass.title, download_link: folderClass.directLink };
+    } else {
+      try {
+        details = await loadClassDetails(courseId, classId);
+      } catch (e) {
+        if (tok !== navTok) return;
+        if (e.status === 511) {
+          needsKey = true;
+          details = { Title: (folderClass && folderClass.title) || 'Lecture' };
+        } else {
+          errView(e.message, backHref);
+          return;
+        }
       }
-      errView(e.message, backHref);
-      return;
     }
     if (tok !== navTok) return;
 
@@ -1215,7 +1236,7 @@ body.lock{overflow:hidden}
     const hasV = curSrc.length > 0;
     const hasYt = !hasV && !!media.ytId;
     const rawThumb = (folderClass && folderClass.thumb) || '';
-    const thumb = rawThumb ? proxyUrl(rawThumb) : '';
+    const thumb = rawThumb ? proxyUrl(rawThumb) : BRAND_IMG;
     const tags = [
       pathArr[pathArr.length - 1],
       folderClass && folderClass.teacher,
@@ -1290,10 +1311,17 @@ body.lock{overflow:hidden}
       : '';
 
     let playerHtml = `<div class="panel"><p class="msg">Is item me video nahi hai.</p></div>`;
-    if (hasV) {
+    if (needsKey) {
+      playerHtml = `
+        <div class="vwrap" style="margin-bottom:14px">
+          <img src="${esc(thumb)}" alt="" style="width:100%;height:100%;object-fit:cover;opacity:.55" data-fb="${esc(BRAND_IMG)}" onerror="if(this.src!==this.dataset.fb)this.src=this.dataset.fb;">
+          <div class="vlogo" aria-hidden="true"><span class="dia"></span><b>L2R STUDY</b></div>
+        </div>
+        ${keyCardHtml()}`;
+    } else if (hasV) {
       playerHtml = `
         <div class="vwrap" id="vwrap">
-          <video id="vid" class="vid" controls playsinline preload="metadata" referrerpolicy="no-referrer" ${thumb ? `poster="${esc(thumb)}"` : ''}></video>
+          <video id="vid" class="vid" controls playsinline preload="metadata" referrerpolicy="no-referrer" poster="${esc(thumb)}"></video>
           <div class="vlogo" aria-hidden="true"><span class="dia"></span><b>L2R STUDY</b></div>
           <button type="button" class="vfs" id="vfs" aria-label="Fullscreen" title="Fullscreen" hidden>
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
@@ -1325,7 +1353,9 @@ body.lock{overflow:hidden}
         ${streamHtml}
       </div>`;
 
-    if (hasV) {
+    if (needsKey) {
+      bindKeyCard(() => viewClass(courseId, classId, pathArr));
+    } else if (hasV) {
       setupFs();
       startSrc(0, 0);
     }
@@ -1398,9 +1428,15 @@ body.lock{overflow:hidden}
       a.remove();
     } catch (e) {
       if (e.status === 511) {
-        renderKeyGate(location.hash || '#/', btn.dataset.name || 'PDF', () => {
-          route();
-        });
+        const kb = $('#keybox');
+        if (kb) {
+          kb.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          toast('Vidyagram server ke liye pehle upar 1-baari key verify karein.');
+        } else {
+          renderKeyGate(location.hash || '#/', btn.dataset.name || 'PDF', () => {
+            route();
+          });
+        }
         return;
       }
       toast(e.message || 'PDF open nahi hua.');

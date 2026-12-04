@@ -90,7 +90,9 @@ const sendIndex = (_req, res) => {
 app.get('/', sendIndex);
 app.get('/index.html', sendIndex);
 app.get('/health', (_req, res) => res.status(200).json({ ok: true }));
-app.get('/favicon.ico', (_req, res) => res.status(204).end());
+app.get('/favicon.ico', (_req, res) =>
+  res.redirect(302, 'https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg')
+);
 
 // 1. Vidyagram Batches List (from lbhubrwa.vercel.app/vd -> lbhub8978.github.io/batches/vd.json)
 app.get(['/api/batches', '/api/vd/batches'], async (_req, res) => {
