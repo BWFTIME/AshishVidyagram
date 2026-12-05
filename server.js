@@ -441,6 +441,115 @@ app.get('/api/access-key/check', (req, res) => {
   return res.json({ verified: verifyAccessToken(token) });
 });
 
+function extractAccessToken(req) {
+  const fromHeader = String(req.headers['x-access-token'] || '').trim();
+  if (fromHeader) return fromHeader;
+  const fromQuery = String(req.query.access_token || '').trim();
+  if (fromQuery) return fromQuery;
+  const rawCookie = String(req.headers.cookie || '');
+  const m = rawCookie.match(/(?:^|;\s*)l2r_access_token_v1=([^;]+)/);
+  if (m) {
+    try {
+      return decodeURIComponent(m[1]).trim();
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function requireAccessToken(req, res, next) {
+  const token = extractAccessToken(req);
+  if (!verifyAccessToken(token)) {
+    res.setHeader('cache-control', 'no-store');
+    return res.status(403).json({
+      error: 'Batch access key verification required',
+      needsAccessKey: true,
+    });
+  }
+  return next();
+}
+
+/* ---------- Ephemeral ECDH + AES-256-GCM Transport Encryption ---------- */
+const secSessions = new Map();
+const SEC_TTL_MS = 2 * 60 * 60 * 1000;
+
+function pruneSecSessions() {
+  const now = Date.now();
+  for (const [k, v] of secSessions.entries()) {
+    if (!v || now - v.createdAt > SEC_TTL_MS) secSessions.delete(k);
+  }
+  if (secSessions.size > 5000) {
+    const excess = secSessions.size - 4000;
+    let i = 0;
+    for (const k of secSessions.keys()) {
+      secSessions.delete(k);
+      if (++i >= excess) break;
+    }
+  }
+}
+
+app.post('/api/sec/handshake', (req, res) => {
+  res.setHeader('cache-control', 'no-store');
+  try {
+    const clientPubB64 = String(req.body?.clientPub || '').trim();
+    const clientPubBuf = Buffer.from(clientPubB64, 'base64');
+    if (clientPubBuf.length !== 65 || clientPubBuf[0] !== 0x04) {
+      return res.status(400).json({ error: 'Invalid public key' });
+    }
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.generateKeys();
+    const shared = ecdh.computeSecret(clientPubBuf);
+    const sid = crypto.randomBytes(16).toString('hex');
+    const aesKey = crypto.createHash('sha256').update(shared).update(sid, 'utf8').digest();
+    pruneSecSessions();
+    secSessions.set(sid, { aesKey, createdAt: Date.now() });
+    return res.json({ sid, serverPub: ecdh.getPublicKey('base64') });
+  } catch {
+    return res.status(400).json({ error: 'Handshake failed' });
+  }
+});
+
+function getSecSession(req) {
+  const sid = String(req.headers['x-sec-sid'] || '').trim();
+  if (!sid) return null;
+  const sess = secSessions.get(sid);
+  if (!sess || Date.now() - sess.createdAt > SEC_TTL_MS) {
+    if (sess) secSessions.delete(sid);
+    return null;
+  }
+  return sess;
+}
+
+function requireSecSession(req, res, next) {
+  if (!getSecSession(req)) {
+    res.setHeader('cache-control', 'no-store');
+    return res.status(403).json({
+      error: 'Secure session required',
+      needsHandshake: true,
+    });
+  }
+  return next();
+}
+
+function sendSecJson(req, res, statusCode, payload) {
+  const sess = getSecSession(req);
+  if (!sess) {
+    return res.status(statusCode).json(payload);
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', sess.aesKey, iv);
+  const pt = Buffer.from(JSON.stringify(payload), 'utf8');
+  const enc = Buffer.concat([cipher.update(pt), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return res.status(statusCode).json({
+    _enc: 1,
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: enc.toString('base64'),
+  });
+}
+
 // 1. Vidyagram Batches List (local data/batches.json first, saves upstream permanently)
 app.get(['/api/batches', '/api/vd/batches'], async (req, res) => {
   try {
@@ -469,7 +578,7 @@ app.get(['/api/batches', '/api/vd/batches'], async (req, res) => {
       return res.status(502).json({ success: false, error: 'Failed to load Vidyagram batches' });
     }
     res.setHeader('cache-control', 'no-store');
-    return res.json({ success: true, data: items });
+    return sendSecJson(req, res, 200, { success: true, data: items });
   } catch (err) {
     console.error('Batches error:', err);
     return res.status(502).json({ success: false, error: 'Batches upstream failed' });
@@ -477,7 +586,7 @@ app.get(['/api/batches', '/api/vd/batches'], async (req, res) => {
 });
 
 // 2. Vidyagram Folder / Subjects / Classes / PDFs (checks saved data/library.json first, saves on load)
-app.get('/api/vd', async (req, res) => {
+app.get('/api/vd', requireAccessToken, requireSecSession, async (req, res) => {
   try {
     const courseId = String(req.query.course_id || '').trim();
     if (!courseId) {
@@ -502,7 +611,7 @@ app.get('/api/vd', async (req, res) => {
     if (customCourse && customCourse.foldersByPath) {
       const node = customCourse.foldersByPath[pathKey] || { folders: [], classes: [], pdfs: [] };
       res.setHeader('cache-control', 'no-store');
-      return res.json({ state: 200, data: node, _cached: true });
+      return sendSecJson(req, res, 200, { state: 200, data: node, _cached: true });
     }
 
     let payload = !force && library.folders[folderKey] ? library.folders[folderKey] : null;
@@ -606,7 +715,7 @@ app.get('/api/vd', async (req, res) => {
     }
 
     res.setHeader('cache-control', 'no-store');
-    return res.json(enriched);
+    return sendSecJson(req, res, 200, enriched);
   } catch (err) {
     console.error('Folder API error:', err);
     return res.status(502).json({ error: 'Failed to load folder content' });
@@ -707,7 +816,7 @@ app.post('/api/vd/key/verify', async (req, res) => {
 });
 
 // 4. Class Video Details & PDF Details (checks saved JSON first; uses verified session & saves permanently)
-app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
+app.get('/api/vd/:courseId/classes/:classId', requireAccessToken, requireSecSession, async (req, res) => {
   try {
     const { courseId, classId } = req.params;
     const force = req.query.refresh === '1';
@@ -718,7 +827,7 @@ app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
       const saved = library.classes[cacheKey] || library.classes[classId];
       if (saved && hasPlayableMedia(saved)) {
         res.setHeader('cache-control', 'no-store');
-        return res.json({ data: saved, _cached: true });
+        return sendSecJson(req, res, 200, { data: saved, _cached: true });
       }
     }
 
@@ -757,14 +866,14 @@ app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
         }
       });
     }
-    return res.status(resp.status).json(data);
+    return sendSecJson(req, res, resp.status, data);
   } catch (err) {
     console.error('Class details error:', err);
     return res.status(502).json({ error: 'Failed to load class details' });
   }
 });
 
-app.get('/api/vd/:courseId/pdfs/:pdfId', async (req, res) => {
+app.get('/api/vd/:courseId/pdfs/:pdfId', requireAccessToken, requireSecSession, async (req, res) => {
   try {
     const { courseId, pdfId } = req.params;
     const force = req.query.refresh === '1';
@@ -776,7 +885,7 @@ app.get('/api/vd/:courseId/pdfs/:pdfId', async (req, res) => {
       const savedUrl = saved ? extractPdfUrl(saved) : '';
       if (/^https?:\/\//i.test(savedUrl)) {
         res.setHeader('cache-control', 'no-store');
-        return res.json({ data: saved, _cached: true });
+        return sendSecJson(req, res, 200, { data: saved, _cached: true });
       }
     }
 
@@ -803,7 +912,7 @@ app.get('/api/vd/:courseId/pdfs/:pdfId', async (req, res) => {
         lib.pdfs[pdfId] = record;
       });
     }
-    return res.status(resp.status).json(data);
+    return sendSecJson(req, res, resp.status, data);
   } catch (err) {
     console.error('PDF details error:', err);
     return res.status(502).json({ error: 'Failed to load PDF details' });

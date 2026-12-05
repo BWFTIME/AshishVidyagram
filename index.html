@@ -274,23 +274,131 @@ body.lock{overflow:hidden}
   const ic = (n, s = 20) =>
     `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${P[n] || ''}</svg>`;
 
-  /* ---------- Network ---------- */
-  async function fetchJSON(url, opts = {}, timeoutMs = 20000) {
+  /* ---------- Network & Transport Decryption ---------- */
+  const activeRequests = new Set();
+  let secSession = null;
+  let secHandshakePromise = null;
+  let dtLocked = false;
+  let checkDevToolsNow = () => false;
+
+  const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const bytesToB64 = (bytes) => {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  };
+
+  async function ensureSecSession(force = false) {
+    if (dtLocked || checkDevToolsNow()) throw new Error('Security lock active');
+    if (!window.crypto || !window.crypto.subtle) return null;
+    if (!force && secSession) return secSession;
+    if (!force && secHandshakePromise) return secHandshakePromise;
+
+    secHandshakePromise = (async () => {
+      const kp = await window.crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits']
+      );
+      const rawClientPub = new Uint8Array(await window.crypto.subtle.exportKey('raw', kp.publicKey));
+      const res = await fetch('/api/sec/handshake', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ clientPub: bytesToB64(rawClientPub) })
+      });
+      if (!res.ok) throw new Error('Secure handshake failed');
+      const hs = await res.json();
+      const serverKey = await window.crypto.subtle.importKey(
+        'raw',
+        b64ToBytes(hs.serverPub),
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        []
+      );
+      const sharedBits = new Uint8Array(
+        await window.crypto.subtle.deriveBits({ name: 'ECDH', public: serverKey }, kp.privateKey, 256)
+      );
+      const sidBytes = new TextEncoder().encode(hs.sid);
+      const combined = new Uint8Array(sharedBits.length + sidBytes.length);
+      combined.set(sharedBits, 0);
+      combined.set(sidBytes, sharedBits.length);
+      const keyHash = await window.crypto.subtle.digest('SHA-256', combined);
+      const aesKey = await window.crypto.subtle.importKey(
+        'raw',
+        keyHash,
+        { name: 'AES-GCM' },
+        false,
+        ['decrypt']
+      );
+      secSession = { sid: hs.sid, aesKey };
+      return secSession;
+    })().finally(() => {
+      secHandshakePromise = null;
+    });
+
+    return secHandshakePromise;
+  }
+
+  async function decryptSecPacket(pkt, aesKey) {
+    const iv = b64ToBytes(pkt.iv);
+    const encBytes = b64ToBytes(pkt.data);
+    const tagBytes = b64ToBytes(pkt.tag);
+    const ct = new Uint8Array(encBytes.length + tagBytes.length);
+    ct.set(encBytes, 0);
+    ct.set(tagBytes, encBytes.length);
+    const plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, ct);
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  }
+
+  async function fetchJSON(url, opts = {}, timeoutMs = 20000, _retriedHs = false) {
+    if (dtLocked || checkDevToolsNow()) {
+      throw new Error('Security lock active');
+    }
     const ctrl = new AbortController();
+    activeRequests.add(ctrl);
     const tm = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
+      const needsSec = /^\/api\/(vd|batches)/.test(String(url));
+      let activeSec = null;
+      if (needsSec) {
+        activeSec = await ensureSecSession(false);
+      }
+      if (dtLocked || checkDevToolsNow()) {
+        throw new Error('Security lock active');
+      }
+      const accessTok = typeof getAccessToken === 'function' ? getAccessToken() : '';
+      const hdrs = { Accept: 'application/json', ...(opts.headers || {}) };
+      if (accessTok && !hdrs['x-access-token']) hdrs['x-access-token'] = accessTok;
+      if (activeSec && activeSec.sid) hdrs['x-sec-sid'] = activeSec.sid;
+
       const res = await fetch(url, {
         cache: 'no-store',
         ...opts,
-        headers: { Accept: 'application/json', ...(opts.headers || {}) },
+        headers: hdrs,
         signal: ctrl.signal
       });
       const text = await res.text();
       let data = null;
       try { data = JSON.parse(text); } catch (e) {}
+      if (data && data._enc === 1 && activeSec && activeSec.aesKey) {
+        data = await decryptSecPacket(data, activeSec.aesKey);
+      }
+      if (res.status === 403 && data && data.needsHandshake && !_retriedHs) {
+        await ensureSecSession(true);
+        return fetchJSON(url, opts, timeoutMs, true);
+      }
       if (res.status === 511) {
         const err = new Error('Key verification required');
         err.status = 511;
+        err.data = data;
+        throw err;
+      }
+      if (res.status === 403 && data && data.needsAccessKey) {
+        if (typeof setAccessToken === 'function') setAccessToken('');
+        if (typeof route === 'function') setTimeout(() => route(), 0);
+        const err = new Error(data.error || 'Batch access key verification required');
+        err.status = 403;
         err.data = data;
         throw err;
       }
@@ -307,6 +415,7 @@ body.lock{overflow:hidden}
       throw e;
     } finally {
       clearTimeout(tm);
+      activeRequests.delete(ctrl);
     }
   }
 
@@ -1425,7 +1534,7 @@ body.lock{overflow:hidden}
           (p) => `<div class="lrow">
             <div class="lt">${ic('file', 22)}<div><span>${esc(p.name)}</span></div></div>
             <div class="acts">
-              <a class="btn sm" href="${esc(p.url)}" target="_blank" rel="noopener">Open</a>
+              <a class="btn sm" href="${esc(proxyUrl(p.url))}" target="_blank" rel="noopener">Open</a>
               <a class="btn sm ghost" href="${esc(proxyUrl(p.url, p.name + '.pdf'))}" download>${ic('dl', 14)} Download</a>
             </div>
           </div>`
@@ -1541,6 +1650,7 @@ body.lock{overflow:hidden}
   }
 
   function route() {
+    if (dtLocked || checkDevToolsNow()) return;
     if (curHash !== null) scrollMap[curHash] = window.scrollY || 0;
     curHash = location.hash || '#/';
     killVid();
@@ -1697,13 +1807,126 @@ body.lock{overflow:hidden}
     });
   })();
 
+  /* ---------- DevTools Deterrence & Instant Back/Lock (Mobile-Safe) ---------- */
+  (function () {
+    document.addEventListener('contextmenu', (e) => {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      e.preventDefault();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      const k = String(e.key || '').toLowerCase();
+      const ctrlOrMeta = e.ctrlKey || e.metaKey;
+      const isF12 = e.key === 'F12' || e.keyCode === 123;
+      const isInspectShortcut = ctrlOrMeta && (e.shiftKey || e.altKey) && (k === 'i' || k === 'j' || k === 'c');
+      const isViewSource = ctrlOrMeta && !e.shiftKey && !e.altKey && k === 'u';
+      if (isF12 || isInspectShortcut || isViewSource) {
+        e.preventDefault();
+        e.stopPropagation();
+        return false;
+      }
+    }, true);
+
+    const isTouchMobile = () => {
+      try {
+        const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+        const fine = window.matchMedia && window.matchMedia('(any-pointer: fine)').matches;
+        const mobUa = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+        return (coarse && !fine) || (mobUa && navigator.maxTouchPoints > 0);
+      } catch (e) {
+        return false;
+      }
+    };
+
+    function lockdownToHome() {
+      if (dtLocked) return;
+      dtLocked = true;
+      try { killVid(); } catch (e) {}
+      try {
+        activeRequests.forEach((c) => {
+          try { c.abort(); } catch (e) {}
+        });
+        activeRequests.clear();
+      } catch (e) {}
+      try {
+        FOLDER_CACHE.clear();
+        CLASS_CACHE.clear();
+        PDF_CACHE.clear();
+        BATCHES = null;
+        secSession = null;
+      } catch (e) {}
+      try {
+        if (location.hash && location.hash !== '#/') {
+          history.replaceState(null, '', '#/');
+        }
+      } catch (e) {
+        try { location.hash = '#/'; } catch (e2) {}
+      }
+      app.innerHTML =
+        `<div class="brandbar"><img class="logo" src="${BRAND_IMG}" alt="L2R STUDY"><b>L2R STUDY</b><span class="dot"></span><span class="sub">Protected</span></div>
+        <div class="page">
+          <div class="kcard" style="text-align:center">
+            <b style="display:block;font-size:18px;color:var(--gold);margin-bottom:8px">Inspection / Network Tab Blocked</b>
+            <p style="margin-bottom:14px">Security ke liye DevTools aur Network inspection block hai. Pehle DevTools band karein, phir neeche Reload karein.</p>
+            <button class="btn gold sm" type="button" onclick="location.reload()">Reload App</button>
+          </div>
+        </div>`;
+    }
+
+    let probing = false;
+    checkDevToolsNow = function () {
+      if (dtLocked) return true;
+      if (document.hidden || isTouchMobile()) return false;
+
+      let detected = false;
+      try {
+        if (window.self === window.top) {
+          const wDiff = Math.abs((window.outerWidth || 0) - (window.innerWidth || 0));
+          const hDiff = Math.abs((window.outerHeight || 0) - (window.innerHeight || 0));
+          if (wDiff > 170 || hDiff > 190) detected = true;
+        }
+      } catch (e) {}
+
+      if (!detected && !probing) {
+        probing = true;
+        try {
+          const t0 = performance.now();
+          (0, Function)('debugger')();
+          if (performance.now() - t0 > 50) detected = true;
+        } catch (e) {}
+        probing = false;
+      }
+
+      if (detected) {
+        lockdownToHome();
+        return true;
+      }
+      return false;
+    };
+
+    if (!isTouchMobile()) {
+      window.addEventListener('resize', () => {
+        if (!dtLocked && window.self === window.top) checkDevToolsNow();
+      });
+      window.addEventListener('focus', () => {
+        if (!dtLocked) checkDevToolsNow();
+      });
+      setInterval(() => {
+        if (!dtLocked) checkDevToolsNow();
+      }, 900);
+    }
+  })();
+
   /* ---------- Boot ---------- */
-  fetchJSON('/api/vd/key/status?device_id=' + enc(getDeviceId()))
-    .then((res) => {
-      if (res && res.verified && res.device_id) setDeviceId(res.device_id);
-    })
-    .catch(() => {});
-  route();
+  if (!checkDevToolsNow()) {
+    fetchJSON('/api/vd/key/status?device_id=' + enc(getDeviceId()))
+      .then((res) => {
+        if (res && res.verified && res.device_id) setDeviceId(res.device_id);
+      })
+      .catch(() => {});
+    route();
+  }
 })();
 </script>
 </body>
