@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -10,6 +11,9 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const INDEX_FILE = path.join(__dirname, 'index.html');
+const DATA_DIR = path.join(__dirname, 'data');
+const LOCAL_BATCHES_FILE = path.join(DATA_DIR, 'batches.json');
+const LOCAL_LIBRARY_FILE = path.join(DATA_DIR, 'library.json');
 
 const VD_BATCHES_URL =
   process.env.VD_BATCHES_URL || 'https://lbhub8978.github.io/batches/vd.json';
@@ -37,6 +41,194 @@ function decryptPayload(payload) {
     decipher.final(),
   ]).toString('utf8');
   return JSON.parse(decrypted);
+}
+
+/* ---------- Permanent Local JSON Store ---------- */
+function ensureDataDir() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+function writeJsonAtomicSync(filePath, data) {
+  ensureDataDir();
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+let libraryState = { mtimeMs: -1, data: null };
+function readLibrary() {
+  const empty = { courses: {}, folders: {}, classes: {}, pdfs: {} };
+  try {
+    const stat = fs.statSync(LOCAL_LIBRARY_FILE);
+    if (libraryState.data && stat.mtimeMs === libraryState.mtimeMs) {
+      return libraryState.data;
+    }
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_LIBRARY_FILE, 'utf8'));
+    const normalized = {
+      courses: parsed?.courses && typeof parsed.courses === 'object' ? parsed.courses : {},
+      folders: parsed?.folders && typeof parsed.folders === 'object' ? parsed.folders : {},
+      classes: parsed?.classes && typeof parsed.classes === 'object' ? parsed.classes : {},
+      pdfs: parsed?.pdfs && typeof parsed.pdfs === 'object' ? parsed.pdfs : {},
+    };
+    libraryState = { mtimeMs: stat.mtimeMs, data: normalized };
+    return normalized;
+  } catch {
+    if (!libraryState.data) {
+      libraryState = { mtimeMs: -1, data: empty };
+    }
+    return libraryState.data;
+  }
+}
+
+let saveQueue = Promise.resolve();
+function mutateLibrary(mutator) {
+  saveQueue = saveQueue
+    .then(() => {
+      const lib = readLibrary();
+      mutator(lib);
+      writeJsonAtomicSync(LOCAL_LIBRARY_FILE, lib);
+      const stat = fs.statSync(LOCAL_LIBRARY_FILE);
+      libraryState = { mtimeMs: stat.mtimeMs, data: lib };
+    })
+    .catch((err) => {
+      console.error('Library JSON save error:', err);
+    });
+  return saveQueue;
+}
+
+let batchesFileState = { mtimeMs: -1, data: null };
+function readBatchesFile() {
+  try {
+    const stat = fs.statSync(LOCAL_BATCHES_FILE);
+    if (batchesFileState.data && stat.mtimeMs === batchesFileState.mtimeMs) {
+      return batchesFileState.data;
+    }
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_BATCHES_FILE, 'utf8'));
+    if (Array.isArray(parsed)) {
+      batchesFileState = { mtimeMs: stat.mtimeMs, data: parsed };
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveBatchesFile(rawArr) {
+  if (!Array.isArray(rawArr) || !rawArr.length) return;
+  try {
+    writeJsonAtomicSync(LOCAL_BATCHES_FILE, rawArr);
+    const stat = fs.statSync(LOCAL_BATCHES_FILE);
+    batchesFileState = { mtimeMs: stat.mtimeMs, data: rawArr };
+  } catch (err) {
+    console.error('Batches JSON save error:', err);
+  }
+}
+
+function normalizeBatchRows(rawRows) {
+  const seen = new Set();
+  const items = [];
+  for (const row of rawRows) {
+    if (!row || typeof row !== 'object') continue;
+    const rawId = row.batch_id ?? row.course_id ?? row.courseid ?? row.id;
+    if (rawId == null) continue;
+    const id = String(rawId).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const title =
+      [row.batch_name, row.course_name, row.title, row.name].find(
+        (v) => typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null'
+      ) || 'Untitled Batch';
+    const banner =
+      [row.thumbnail, row.banner, row.course_thumbnail, row.preview_image, row.banner_image].find(
+        (v) => typeof v === 'string' && /^https?:\/\//i.test(v.trim())
+      ) || '';
+    items.push({ id, title: title.trim(), banner: banner.trim() });
+  }
+  return items;
+}
+
+function extractClassMediaItem(raw) {
+  const payload = raw && raw.data !== undefined ? raw.data : raw;
+  const item = Array.isArray(payload) ? payload[0] : payload;
+  if (!item || typeof item !== 'object') return null;
+  return item;
+}
+
+function hasPlayableMedia(item) {
+  if (!item || typeof item !== 'object') return false;
+  const strFields = [
+    item.download_link,
+    item.url,
+    item.video_url,
+    item.videoUrl,
+    item.hls_url,
+    item.hlsUrl,
+    item.stream_url,
+    item.streamUrl,
+    item.playbackUrl,
+    item.class_link,
+    item.link,
+    item.video_id,
+    item.youtube_id,
+    item.yt_id,
+    item.pdf_link,
+    item.pdfUrl,
+    item.pdf_url,
+  ];
+  if (strFields.some((v) => typeof v === 'string' && v.trim().length > 0)) return true;
+  if (Array.isArray(item.qualities) && item.qualities.some((q) => q && q.url)) return true;
+  if (Array.isArray(item.mp4Recordings) && item.mp4Recordings.length > 0) return true;
+  if (item.download_links && typeof item.download_links === 'object' && Object.keys(item.download_links).length > 0) return true;
+  if (Array.isArray(item.class_pdfs) && item.class_pdfs.some((p) => p && p.url)) return true;
+  return false;
+}
+
+function extractPdfUrl(item) {
+  if (!item || typeof item !== 'object') return '';
+  return (
+    item.pdf_link ||
+    item.pdfUrl ||
+    item.pdf_url ||
+    item.file_url ||
+    item.fileUrl ||
+    item.signedUrl ||
+    item.downloadUrl ||
+    item.download_url ||
+    item.download_link ||
+    item.url ||
+    ''
+  );
+}
+
+const STRIP_DEVICE_KEYS = new Set([
+  'device_id',
+  'deviceid',
+  'x_device_id',
+  'xdeviceid',
+  'user_id',
+  'userid',
+  'session_id',
+  'sessionid',
+  'api_key',
+  'apikey',
+  'ip',
+  'client_ip',
+  'clientip',
+  'verified_by',
+  'verifiedat',
+  'verified_until',
+]);
+
+function sanitizeSharedRecord(val) {
+  if (Array.isArray(val)) return val.map(sanitizeSharedRecord);
+  if (!val || typeof val !== 'object') return val;
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (STRIP_DEVICE_KEYS.has(k.toLowerCase())) continue;
+    out[k] = sanitizeSharedRecord(v);
+  }
+  return out;
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
@@ -79,9 +271,6 @@ async function fetchBackend(apiPath, options = {}) {
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Simple in-memory cache for batch list
-let batchCache = { ts: 0, items: null };
-
 const sendIndex = (_req, res) => {
   res.setHeader('cache-control', 'no-store');
   res.sendFile(INDEX_FILE);
@@ -94,41 +283,33 @@ app.get('/favicon.ico', (_req, res) =>
   res.redirect(302, 'https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg')
 );
 
-// 1. Vidyagram Batches List (from lbhubrwa.vercel.app/vd -> lbhub8978.github.io/batches/vd.json)
-app.get(['/api/batches', '/api/vd/batches'], async (_req, res) => {
+// 1. Vidyagram Batches List (local data/batches.json first, saves upstream permanently)
+app.get(['/api/batches', '/api/vd/batches'], async (req, res) => {
   try {
-    const now = Date.now();
-    if (batchCache.items && now - batchCache.ts < 60_000) {
-      return res.json({ success: true, data: batchCache.items });
+    const force = req.query.refresh === '1';
+    const library = readLibrary();
+    const customRows = Object.entries(library.courses || {}).map(([id, c]) => ({
+      id,
+      ...(c || {}),
+    }));
+
+    let rawBatches = !force ? readBatchesFile() : null;
+    if (!rawBatches) {
+      const resp = await fetchJsonWithTimeout(VD_BATCHES_URL, {
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok && Array.isArray(resp.json)) {
+        rawBatches = resp.json;
+        saveBatchesFile(rawBatches);
+      } else {
+        rawBatches = readBatchesFile() || [];
+      }
     }
-    const resp = await fetchJsonWithTimeout(VD_BATCHES_URL, {
-      headers: { Accept: 'application/json' },
-    });
-    if (!resp.ok || !Array.isArray(resp.json)) {
-      return res
-        .status(resp.status || 502)
-        .json({ success: false, error: 'Failed to load Vidyagram batches' });
+
+    const items = normalizeBatchRows([...customRows, ...rawBatches]);
+    if (!items.length) {
+      return res.status(502).json({ success: false, error: 'Failed to load Vidyagram batches' });
     }
-    const seen = new Set();
-    const items = [];
-    for (const row of resp.json) {
-      if (!row || typeof row !== 'object') continue;
-      const rawId = row.batch_id ?? row.course_id ?? row.courseid ?? row.id;
-      if (rawId == null) continue;
-      const id = String(rawId).trim();
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const title =
-        [row.batch_name, row.course_name, row.title, row.name].find(
-          (v) => typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null'
-        ) || 'Untitled Batch';
-      const banner =
-        [row.thumbnail, row.banner, row.course_thumbnail, row.preview_image, row.banner_image].find(
-          (v) => typeof v === 'string' && /^https?:\/\//i.test(v.trim())
-        ) || '';
-      items.push({ id, title: title.trim(), banner: banner.trim() });
-    }
-    batchCache = { ts: now, items };
     res.setHeader('cache-control', 'no-store');
     return res.json({ success: true, data: items });
   } catch (err) {
@@ -137,33 +318,137 @@ app.get(['/api/batches', '/api/vd/batches'], async (_req, res) => {
   }
 });
 
-// 2. Vidyagram Folder / Subjects / Classes / PDFs (from https://lbhubrwa.vercel.app/api/vd)
+// 2. Vidyagram Folder / Subjects / Classes / PDFs (checks saved data/library.json first, saves on load)
 app.get('/api/vd', async (req, res) => {
   try {
     const courseId = String(req.query.course_id || '').trim();
     if (!courseId) {
       return res.status(400).json({ state: 400, msg: 'Missing course_id' });
     }
-    const params = new URLSearchParams({ course_id: courseId });
+    const force = req.query.refresh === '1';
+    let pathArr = [];
     if (req.query.path) {
-      params.set('path', String(req.query.path));
+      try {
+        const parsed = JSON.parse(String(req.query.path));
+        if (Array.isArray(parsed)) pathArr = parsed.map(String);
+      } catch {
+        pathArr = [String(req.query.path)];
+      }
     }
-    const resp = await fetchJsonWithTimeout(
-      `${VD_FOLDER_API}?${params.toString()}`,
-      {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'Mozilla/5.0',
-          Referer: 'https://lbhubrwa.vercel.app/vd',
+    const pathKey = JSON.stringify(pathArr);
+    const folderKey = `${courseId}::${pathKey}`;
+    const library = readLibrary();
+
+    // Custom local course definition
+    const customCourse = library.courses && library.courses[courseId];
+    if (customCourse && customCourse.foldersByPath) {
+      const node = customCourse.foldersByPath[pathKey] || { folders: [], classes: [], pdfs: [] };
+      res.setHeader('cache-control', 'no-store');
+      return res.json({ state: 200, data: node, _cached: true });
+    }
+
+    let payload = !force && library.folders[folderKey] ? library.folders[folderKey] : null;
+    if (!payload) {
+      const params = new URLSearchParams({ course_id: courseId });
+      if (pathArr.length) params.set('path', pathKey);
+      const resp = await fetchJsonWithTimeout(
+        `${VD_FOLDER_API}?${params.toString()}`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'Mozilla/5.0',
+            Referer: 'https://lbhubrwa.vercel.app/vd',
+          },
         },
-      },
-      20000
-    );
-    res.setHeader('cache-control', 'no-store');
-    if (!resp.json) {
-      return res.status(resp.status || 502).json({ error: 'Invalid folder response' });
+        20000
+      );
+      if (!resp.json) {
+        if (library.folders[folderKey]) {
+          payload = library.folders[folderKey];
+        } else {
+          return res.status(resp.status || 502).json({ error: 'Invalid folder response' });
+        }
+      } else if (resp.ok) {
+        payload = resp.json;
+        const toStore = structuredClone(payload);
+        mutateLibrary((lib) => {
+          lib.folders[folderKey] = toStore;
+          const node = toStore && toStore.data ? toStore.data : toStore;
+          if (node && Array.isArray(node.classes)) {
+            for (const c of node.classes) {
+              if (!c || typeof c !== 'object') continue;
+              const cid = String(c.classId || c._id || c.courseClassId || '').trim();
+              if (cid && hasPlayableMedia(c)) {
+                const cleanClass = { ...sanitizeSharedRecord(c), savedAt: new Date().toISOString() };
+                lib.classes[`${courseId}::${cid}`] = cleanClass;
+                lib.classes[cid] = cleanClass;
+              }
+              for (const p of Array.isArray(c.classPdf) ? c.classPdf : []) {
+                const pid = p && String(p.id || p._id || '').trim();
+                const pUrl = p ? extractPdfUrl(p) : '';
+                if (pid && /^https?:\/\//i.test(pUrl)) {
+                  const cleanPdf = { ...sanitizeSharedRecord(p), savedAt: new Date().toISOString() };
+                  lib.pdfs[`${courseId}::${pid}`] = cleanPdf;
+                  lib.pdfs[pid] = cleanPdf;
+                }
+              }
+            }
+          }
+          if (node && Array.isArray(node.pdfs)) {
+            for (const p of node.pdfs) {
+              const pid = p && String(p.id || p._id || '').trim();
+              const pUrl = p ? extractPdfUrl(p) : '';
+              if (pid && /^https?:\/\//i.test(pUrl)) {
+                const cleanPdf = { ...sanitizeSharedRecord(p), savedAt: new Date().toISOString() };
+                lib.pdfs[`${courseId}::${pid}`] = cleanPdf;
+                lib.pdfs[pid] = cleanPdf;
+              }
+            }
+          }
+        });
+      } else {
+        res.setHeader('cache-control', 'no-store');
+        return res.status(resp.status).json(resp.json);
+      }
     }
-    return res.status(resp.status).json(resp.json);
+
+    // Clone & enrich classes/pdfs with any permanently saved media links from library.json
+    const enriched = structuredClone(payload);
+    const d = enriched && enriched.data ? enriched.data : enriched;
+    if (d && Array.isArray(d.classes)) {
+      d.classes = d.classes.map((c) => {
+        if (!c || typeof c !== 'object') return c;
+        const cid = String(c.classId || c._id || c.courseClassId || '').trim();
+        const savedClass = library.classes[`${courseId}::${cid}`] || library.classes[cid];
+        const enrichedPdfs = Array.isArray(c.classPdf)
+          ? c.classPdf.map((p) => {
+              const pid = p && String(p.id || p._id || '').trim();
+              const savedPdf = library.pdfs[`${courseId}::${pid}`] || library.pdfs[pid];
+              const pdfUrl = savedPdf ? extractPdfUrl(savedPdf) : '';
+              return /^https?:\/\//i.test(pdfUrl) ? { ...p, url: pdfUrl } : p;
+            })
+          : c.classPdf;
+        if (savedClass && hasPlayableMedia(savedClass)) {
+          return {
+            ...c,
+            localMedia: savedClass,
+            classPdf: enrichedPdfs,
+          };
+        }
+        return { ...c, classPdf: enrichedPdfs };
+      });
+    }
+    if (d && Array.isArray(d.pdfs)) {
+      d.pdfs = d.pdfs.map((p) => {
+        const pid = p && String(p.id || p._id || '').trim();
+        const savedPdf = library.pdfs[`${courseId}::${pid}`] || library.pdfs[pid];
+        const pdfUrl = savedPdf ? extractPdfUrl(savedPdf) : '';
+        return /^https?:\/\//i.test(pdfUrl) ? { ...p, url: pdfUrl } : p;
+      });
+    }
+
+    res.setHeader('cache-control', 'no-store');
+    return res.json(enriched);
   } catch (err) {
     console.error('Folder API error:', err);
     return res.status(502).json({ error: 'Failed to load folder content' });
@@ -227,10 +512,22 @@ app.post('/api/vd/key/verify', async (req, res) => {
   }
 });
 
-// 4. Class Video Details & PDF Details
+// 4. Class Video Details & PDF Details (checks saved JSON first; saves permanently once fetched)
 app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
   try {
     const { courseId, classId } = req.params;
+    const force = req.query.refresh === '1';
+    const cacheKey = `${courseId}::${classId}`;
+    const library = readLibrary();
+
+    if (!force) {
+      const saved = library.classes[cacheKey] || library.classes[classId];
+      if (saved && hasPlayableMedia(saved)) {
+        res.setHeader('cache-control', 'no-store');
+        return res.json({ data: saved, _cached: true });
+      }
+    }
+
     const deviceId = String(req.headers['x-device-id'] || req.query.device_id || '').trim();
     const resp = await fetchBackend(
       `/api/vd/${encodeURIComponent(courseId)}/classes/${encodeURIComponent(classId)}`,
@@ -249,6 +546,27 @@ app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
       return res.status(resp.status || 502).json({ error: 'Invalid class response' });
     }
     const data = decryptPayload(resp.json);
+    const item = extractClassMediaItem(data);
+    if (resp.ok && item && hasPlayableMedia(item)) {
+      const record = { ...sanitizeSharedRecord(item), savedAt: new Date().toISOString() };
+      await mutateLibrary((lib) => {
+        lib.classes[cacheKey] = record;
+        lib.classes[classId] = record;
+        const attached = [
+          ...(Array.isArray(record.classPdf) ? record.classPdf : []),
+          ...(Array.isArray(record.class_pdfs) ? record.class_pdfs : []),
+        ];
+        for (const p of attached) {
+          const pid = p && String(p.id || p._id || '').trim();
+          const pUrl = p ? extractPdfUrl(p) : '';
+          if (pid && /^https?:\/\//i.test(pUrl)) {
+            const pdfRecord = { ...p, savedAt: record.savedAt };
+            lib.pdfs[`${courseId}::${pid}`] = pdfRecord;
+            lib.pdfs[pid] = pdfRecord;
+          }
+        }
+      });
+    }
     return res.status(resp.status).json(data);
   } catch (err) {
     console.error('Class details error:', err);
@@ -259,6 +577,19 @@ app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
 app.get('/api/vd/:courseId/pdfs/:pdfId', async (req, res) => {
   try {
     const { courseId, pdfId } = req.params;
+    const force = req.query.refresh === '1';
+    const cacheKey = `${courseId}::${pdfId}`;
+    const library = readLibrary();
+
+    if (!force) {
+      const saved = library.pdfs[cacheKey] || library.pdfs[pdfId];
+      const savedUrl = saved ? extractPdfUrl(saved) : '';
+      if (/^https?:\/\//i.test(savedUrl)) {
+        res.setHeader('cache-control', 'no-store');
+        return res.json({ data: saved, _cached: true });
+      }
+    }
+
     const deviceId = String(req.headers['x-device-id'] || req.query.device_id || '').trim();
     const resp = await fetchBackend(
       `/api/vd/${encodeURIComponent(courseId)}/pdfs/${encodeURIComponent(pdfId)}`,
@@ -277,6 +608,15 @@ app.get('/api/vd/:courseId/pdfs/:pdfId', async (req, res) => {
       return res.status(resp.status || 502).json({ error: 'Invalid PDF response' });
     }
     const data = decryptPayload(resp.json);
+    const item = extractClassMediaItem(data);
+    const pdfUrl = item ? extractPdfUrl(item) : '';
+    if (resp.ok && item && /^https?:\/\//i.test(pdfUrl)) {
+      const record = { ...sanitizeSharedRecord(item), savedAt: new Date().toISOString() };
+      await mutateLibrary((lib) => {
+        lib.pdfs[cacheKey] = record;
+        lib.pdfs[pdfId] = record;
+      });
+    }
     return res.status(resp.status).json(data);
   } catch (err) {
     console.error('PDF details error:', err);

@@ -311,6 +311,8 @@ body.lock{overflow:hidden}
   const FOLDER_CACHE = new Map();
   const CLASS_CACHE = new Map();
   const PDF_CACHE = new Map();
+  const FORCE_FOLDER_REFRESH = new Set();
+  const FORCE_CLASS_REFRESH = new Set();
 
   function batchTitle(id) {
     if (!BATCHES) return 'Vidyagram Batch';
@@ -331,9 +333,12 @@ body.lock{overflow:hidden}
 
   async function loadFolder(courseId, pathArr, force = false) {
     const key = folderCacheKey(courseId, pathArr);
-    if (!force && FOLDER_CACHE.has(key)) return FOLDER_CACHE.get(key);
+    const shouldRefresh = force || FORCE_FOLDER_REFRESH.has(key);
+    FORCE_FOLDER_REFRESH.delete(key);
+    if (!shouldRefresh && FOLDER_CACHE.has(key)) return FOLDER_CACHE.get(key);
     const qs = new URLSearchParams({ course_id: courseId });
     if (pathArr && pathArr.length) qs.set('path', JSON.stringify(pathArr));
+    if (shouldRefresh) qs.set('refresh', '1');
     const res = await fetchJSON('/api/vd?' + qs.toString());
     const d = res.data || res || {};
     const folders = (Array.isArray(d.folders) ? d.folders : [])
@@ -352,11 +357,12 @@ body.lock{overflow:hidden}
       .map((c, idx) => {
         const cid = String(c.classId || c._id || c.courseClassId).trim();
         const pdfs = (Array.isArray(c.classPdf) ? c.classPdf : [])
-          .filter((p) => p && (p.id || p._id))
-          .map((p) => ({
-            id: String(p.id || p._id).trim(),
-            name: String(p.title || 'Class PDF').trim(),
-            size: p.asset && p.asset.sizeBytes ? p.asset.sizeBytes : 0
+          .filter((p) => p && (p.id || p._id || p.url || p.pdf_link))
+          .map((p, pidx) => ({
+            id: String(p.id || p._id || ('pdf-' + pidx)).trim(),
+            name: String(p.title || p.name || 'Class PDF').trim(),
+            url: /^https?:\/\//i.test(String(p.url || p.pdf_link || '').trim()) ? String(p.url || p.pdf_link).trim() : '',
+            size: p.asset && p.asset.sizeBytes ? p.asset.sizeBytes : (Number(p.size) || 0)
           }));
         return {
           id: cid,
@@ -366,6 +372,7 @@ body.lock{overflow:hidden}
           live: c.isLive === true,
           thumb: /^https?:\/\//i.test(String(c.image || '').trim()) ? String(c.image).trim() : '',
           directLink: /^https?:\/\//i.test(String(c.class_link || c.link || '').trim()) ? String(c.class_link || c.link).trim() : '',
+          localMedia: c.localMedia && typeof c.localMedia === 'object' ? c.localMedia : null,
           topic: (c.topic && c.topic.topicName) || (c.section && c.section.sectionName) || '',
           subTopic: (c.subTopic && c.subTopic.subTopicName) || '',
           pdfs,
@@ -376,12 +383,13 @@ body.lock{overflow:hidden}
       .sort((a, b) => a.position - b.position);
 
     const pdfs = (Array.isArray(d.pdfs) ? d.pdfs : [])
-      .filter((p) => p && (p.id || p._id))
+      .filter((p) => p && (p.id || p._id || p.url || p.pdf_link))
       .map((p, idx) => ({
-        id: String(p.id || p._id).trim(),
-        title: String(p.title || 'Untitled PDF').trim(),
+        id: String(p.id || p._id || ('pdf-' + idx)).trim(),
+        title: String(p.title || p.name || 'Untitled PDF').trim(),
+        url: /^https?:\/\//i.test(String(p.url || p.pdf_link || '').trim()) ? String(p.url || p.pdf_link).trim() : '',
         teacher: String(p.teacherName || '').trim(),
-        size: p.asset && p.asset.sizeBytes ? p.asset.sizeBytes : 0,
+        size: p.asset && p.asset.sizeBytes ? p.asset.sizeBytes : (Number(p.size) || 0),
         position: Number.isFinite(Number(p.position)) ? Number(p.position) : idx
       }))
       .sort((a, b) => a.position - b.position);
@@ -391,11 +399,14 @@ body.lock{overflow:hidden}
     return out;
   }
 
-  async function loadClassDetails(courseId, classId) {
+  async function loadClassDetails(courseId, classId, force = false) {
     const key = courseId + '::' + classId;
-    if (CLASS_CACHE.has(key)) return CLASS_CACHE.get(key);
+    const shouldRefresh = force || FORCE_CLASS_REFRESH.has(key);
+    FORCE_CLASS_REFRESH.delete(key);
+    if (!shouldRefresh && CLASS_CACHE.has(key)) return CLASS_CACHE.get(key);
+    const qs = shouldRefresh ? '?refresh=1' : '';
     const raw = await fetchJSON(
-      `/api/vd/${enc(courseId)}/classes/${enc(classId)}`,
+      `/api/vd/${enc(courseId)}/classes/${enc(classId)}${qs}`,
       { headers: { 'x-device-id': getDeviceId() } }
     );
     const payload = raw && raw.data !== undefined ? raw.data : raw;
@@ -1007,16 +1018,18 @@ body.lock{overflow:hidden}
   }
 
   function pdfRow(courseId, p) {
+    const acts = p.url
+      ? `<a class="btn sm" href="${esc(proxyUrl(p.url))}" target="_blank" rel="noopener">Open</a>
+         <a class="btn sm ghost" href="${esc(proxyUrl(p.url, p.title + '.pdf'))}" download>${ic('dl', 14)} Download</a>`
+      : `<button class="btn sm" data-act="openPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.title)}">Open</button>
+         <button class="btn sm ghost" data-act="dlPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.title)}">${ic('dl', 14)} Download</button>`;
     return `<div class="frow">
       <span class="ftile g">${ic('file', 20)}</span>
       <span class="ftx">
         <b>${esc(p.title)}</b>
         <small>${esc(fmtSize(p.size) || 'PDF Document')}</small>
       </span>
-      <div class="acts">
-        <button class="btn sm" data-act="openPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.title)}">Open</button>
-        <button class="btn sm ghost" data-act="dlPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.title)}">${ic('dl', 14)} Download</button>
-      </div>
+      <div class="acts">${acts}</div>
     </div>`;
   }
 
@@ -1163,13 +1176,17 @@ body.lock{overflow:hidden}
     const folderClass = sib.find((x) => x.id === classId) || null;
     const idx = folderClass ? sib.indexOf(folderClass) : -1;
 
+    const classKey = courseId + '::' + classId;
+    const isForcedClass = FORCE_CLASS_REFRESH.has(classKey);
     let details = {};
     let needsKey = false;
-    if (folderClass && folderClass.directLink) {
+    if (!isForcedClass && folderClass && folderClass.localMedia) {
+      details = folderClass.localMedia;
+    } else if (!isForcedClass && folderClass && folderClass.directLink) {
       details = { Title: folderClass.title, download_link: folderClass.directLink };
     } else {
       try {
-        details = await loadClassDetails(courseId, classId);
+        details = await loadClassDetails(courseId, classId, isForcedClass);
       } catch (e) {
         if (tok !== navTok) return;
         if (e.status === 511) {
@@ -1269,15 +1286,17 @@ body.lock{overflow:hidden}
         )
         .join('');
       notesHtml += media.folderPdfs
-        .map(
-          (p) => `<div class="lrow">
+        .map((p) => {
+          const acts = p.url
+            ? `<a class="btn sm" href="${esc(proxyUrl(p.url))}" target="_blank" rel="noopener">Open</a>
+               <a class="btn sm ghost" href="${esc(proxyUrl(p.url, p.name + '.pdf'))}" download>${ic('dl', 14)} Download</a>`
+            : `<button class="btn sm" data-act="openPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.name)}">Open</button>
+               <button class="btn sm ghost" data-act="dlPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.name)}">${ic('dl', 14)} Download</button>`;
+          return `<div class="lrow">
             <div class="lt">${ic('file', 22)}<div><span>${esc(p.name)}</span>${p.size ? `<small>${esc(fmtSize(p.size))}</small>` : ''}</div></div>
-            <div class="acts">
-              <button class="btn sm" data-act="openPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.name)}">Open</button>
-              <button class="btn sm ghost" data-act="dlPdf" data-course="${esc(courseId)}" data-pdf="${esc(p.id)}" data-name="${esc(p.name)}">${ic('dl', 14)} Download</button>
-            </div>
-          </div>`
-        )
+            <div class="acts">${acts}</div>
+          </div>`;
+        })
         .join('');
     }
 
@@ -1473,8 +1492,16 @@ body.lock{overflow:hidden}
       viewList();
     },
     refresh: (val) => {
-      if (val && val.startsWith('folder:')) FOLDER_CACHE.delete(val.slice(7));
-      if (val && val.startsWith('class:')) CLASS_CACHE.delete(val.slice(6));
+      if (val && val.startsWith('folder:')) {
+        const fk = val.slice(7);
+        FOLDER_CACHE.delete(fk);
+        FORCE_FOLDER_REFRESH.add(fk);
+      }
+      if (val && val.startsWith('class:')) {
+        const ck = val.slice(6);
+        CLASS_CACHE.delete(ck);
+        FORCE_CLASS_REFRESH.add(ck);
+      }
       route();
     },
     src: (v) => {
