@@ -371,6 +371,76 @@ app.get('/favicon.ico', (_req, res) =>
   res.redirect(302, 'https://i.ibb.co/GfN6H9cB/IMG-20261128-091909-354.jpg')
 );
 
+// Browser Access Key Verification (per-browser lock for batches)
+const VALID_ACCESS_KEYS = new Set([
+  'L2R STUDY - K9Q2-P4M8-V3L6', 'L2R STUDY - Z2W1-N9X4-C7B5', 'L2R STUDY - M6V8-L1K3-Q5P7', 'L2R STUDY - P8C2-X4N9-Z5H7',
+  'L2R STUDY - V9L3-Q2M1-P6W8', 'L2R STUDY - C4Z5-B3H9-X2K6', 'L2R STUDY - M5Q7-W8V1-L4N9', 'L2R STUDY - K1H3-P6C5-Z8V2',
+  'L2R STUDY - W8L9-N3X4-Q7K1', 'L2R STUDY - C2P1-V5H9-Z6B3', 'L2R STUDY - X6N4-Q8W3-P1L7', 'L2R STUDY - Z5V8-L2K6-C9M1',
+  'L2R STUDY - W1C3-N4X8-V2Q9', 'L2R STUDY - K7M5-P9L1-H4W6', 'L2R STUDY - V4X2-Q6N8-Z3P5', 'L2R STUDY - P9W1-K5H7-M2V8',
+  'L2R STUDY - Z8C3-X1V9-Q6K2', 'L2R STUDY - M2L6-P4H3-N7X5', 'L2R STUDY - Q5V7-Z8W4-C1P9', 'L2R STUDY - X3N8-K1M2-V5L6',
+  'L2R STUDY - P6L1-V9N3-Q5K7', 'L2R STUDY - W7H8-M2Z4-P1X9', 'L2R STUDY - K4Q5-L8N1-C3W7', 'L2R STUDY - Z9M6-X5V2-H8K4',
+  'L2R STUDY - Q1W3-P7C9-V2L8', 'L2R STUDY - H5X8-N3M6-Z1P4', 'L2R STUDY - V8K7-Q4W1-C6N5', 'L2R STUDY - P2C3-X9V5-M8H1',
+  'L2R STUDY - Z6N1-K7L9-Q3P2', 'L2R STUDY - W1X4-H2C6-V7K3', 'L2R STUDY - Q9M3-P5N8-Z4L6', 'L2R STUDY - K2V7-W3X1-C9P8',
+  'L2R STUDY - L6C1-N8Z5-V2W4', 'L2R STUDY - M3K8-Q1P7-X6H2', 'L2R STUDY - V5N9-L4W2-K7Q8', 'L2R STUDY - P1H4-Z9M6-V3L1',
+  'L2R STUDY - K8Q6-N2X3-C4P9', 'L2R STUDY - V3L5-H7W1-Z8K2', 'L2R STUDY - X4C2-Q9P5-V1N7', 'L2R STUDY - Z7M9-L1W8-H5X3',
+  'L2R STUDY - K5V3-N1X7-Q4W6', 'L2R STUDY - W8C9-M6Z2-P1L5', 'L2R STUDY - X2N5-K4Q8-C3V9', 'L2R STUDY - P3M1-V7L2-Z8H6',
+  'L2R STUDY - Q6W4-H1K9-P5C7', 'L2R STUDY - Z5V8-L3X2-M4N1', 'L2R STUDY - K9P3-N8Q7-V2Z5', 'L2R STUDY - C1V6-X5H4-P9L8',
+  'L2R STUDY - V7L9-Q2W1-Z6N3', 'L2R STUDY - P4H8-M3C7-K1V2', 'L2R STUDY - N6Z1-W5X9-Q8P4', 'L2R STUDY - K2C5-V1M6-L9W3',
+  'L2R STUDY - Z8V7-X4N2-Q3K5', 'L2R STUDY - Q1W9-P6H3-C7V4', 'L2R STUDY - L5K4-N7Z8-X2P6', 'L2R STUDY - C3M2-V9Q1-H5W7',
+  'L2R STUDY - P7W8-K2L6-Z4X9', 'L2R STUDY - V4H1-Q3C5-N8M2', 'L2R STUDY - Z6X3-P1V7-K9L4', 'L2R STUDY - M9N2-W4K8-Q5P1',
+  'L2R STUDY - K7P8-V2L3-Q9N6', 'L2R STUDY - W3C2-M5Z1-P6X4', 'L2R STUDY - N6Q5-K1X7-L4V9', 'L2R STUDY - Z1M8-X9C2-H5W6',
+  'L2R STUDY - V8L4-Q3P7-N1K5', 'L2R STUDY - K2H6-W7X1-Z8V3', 'L2R STUDY - P5N3-L2V9-Q4K1', 'L2R STUDY - C4M1-V6H8-P7Z2',
+  'L2R STUDY - Q9W2-X1N5-L3C6', 'L2R STUDY - Z3V7-P8K4-M2W9', 'L2R STUDY - K6C9-V5X3-Q1P4', 'L2R STUDY - L1M8-N4Z2-W7V6',
+  'L2R STUDY - X2W5-Q7K6-C1N9', 'L2R STUDY - P9H4-Z3M5-V8L2', 'L2R STUDY - V1K7-L6W3-X4P8', 'L2R STUDY - C5N2-Q8P1-H9Z3',
+  'L2R STUDY - W4X6-K3V9-M1C7', 'L2R STUDY - Z7M2-N1L8-Q5V4', 'L2R STUDY - V3Q6-X2C4-P8N7', 'L2R STUDY - H8K1-L5Z9-V6X3',
+  'L2R STUDY - J4R2-M9K3-T1W5', 'L2R STUDY - B8Y1-N6P4-X2V7', 'L2R STUDY - D3F9-L5H8-K1Q6', 'L2R STUDY - G7C2-W4X3-P9M2',
+  'L2R STUDY - H1V6-K8L7-N3Z5', 'L2R STUDY - M5K9-P2Q4-V1W8', 'L2R STUDY - Q3N1-X6C8-L4P7', 'L2R STUDY - T9W2-H1M5-V6K3',
+  'L2R STUDY - X4B7-K9N1-P2L8', 'L2R STUDY - C1Z8-V3Q5-M4H6', 'L2R STUDY - N8P3-L1W9-K7X2', 'L2R STUDY - K2V4-M6C1-P8Q9',
+  'L2R STUDY - P5H7-X2N3-V1L4', 'L2R STUDY - W9K1-Q4Z6-M2C8', 'L2R STUDY - L3M5-V8P1-K9X7', 'L2R STUDY - V7N2-H3W4-C1K6',
+  'L2R STUDY - Z4X8-P1L9-Q5M2', 'L2R STUDY - K6C3-W2V1-N8P4', 'L2R STUDY - M1Q9-K7H5-X3L2', 'L2R STUDY - P8V4-N2Z1-W6K9',
+]);
+
+function normalizeAccessKey(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^["']+|["']+$/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^L2R STUDY\s*-\s*/i, 'L2R STUDY - ')
+    .toUpperCase();
+}
+
+function signAccessToken(nonce) {
+  const sig = crypto.createHmac('sha256', AES_KEY).update(nonce).digest('hex');
+  return `${nonce}.${sig}`;
+}
+
+function verifyAccessToken(token) {
+  if (typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [nonce, sig] = parts;
+  if (!nonce || !sig) return false;
+  const expected = crypto.createHmac('sha256', AES_KEY).update(nonce).digest('hex');
+  if (sig.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
+
+app.post('/api/access-key/verify', (req, res) => {
+  res.setHeader('cache-control', 'no-store');
+  const key = normalizeAccessKey(req.body?.key);
+  if (!key || !VALID_ACCESS_KEYS.has(key)) {
+    return res.status(403).json({ verified: false, error: 'Galat key hai! Sahi key daalein.' });
+  }
+  const nonce = crypto.randomBytes(12).toString('hex');
+  return res.json({ verified: true, token: signAccessToken(nonce) });
+});
+
+app.get('/api/access-key/check', (req, res) => {
+  res.setHeader('cache-control', 'no-store');
+  const token = String(req.query.token || req.headers['x-access-token'] || '').trim();
+  return res.json({ verified: verifyAccessToken(token) });
+});
+
 // 1. Vidyagram Batches List (local data/batches.json first, saves upstream permanently)
 app.get(['/api/batches', '/api/vd/batches'], async (req, res) => {
   try {

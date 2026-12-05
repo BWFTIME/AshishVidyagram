@@ -923,6 +923,146 @@ body.lock{overflow:hidden}
     bindKeyCard(onSuccess);
   }
 
+  /* ---------- Browser Batch Access Key Gate ---------- */
+  const ACCESS_STORAGE_KEY = 'l2r_access_token_v1';
+  const ACCESS_KEY_LINK = 'https://arolinks.com/4CyQL';
+  let verifiedAccessToken = '';
+
+  function getAccessToken() {
+    let tok = '';
+    try { tok = localStorage.getItem(ACCESS_STORAGE_KEY) || ''; } catch (e) {}
+    if (!tok) {
+      try {
+        const m = document.cookie.match(/(?:^|;\s*)l2r_access_token_v1=([^;]+)/);
+        if (m) tok = decodeURIComponent(m[1]);
+      } catch (e) {}
+    }
+    return tok.trim();
+  }
+
+  function setAccessToken(tok) {
+    verifiedAccessToken = tok || '';
+    try {
+      if (tok) localStorage.setItem(ACCESS_STORAGE_KEY, tok);
+      else localStorage.removeItem(ACCESS_STORAGE_KEY);
+    } catch (e) {}
+    try {
+      document.cookie = tok
+        ? 'l2r_access_token_v1=' + encodeURIComponent(tok) + '; path=/; max-age=31536000; SameSite=Lax'
+        : 'l2r_access_token_v1=; path=/; max-age=0; SameSite=Lax';
+    } catch (e) {}
+  }
+
+  async function isBrowserAccessVerified() {
+    const tok = getAccessToken();
+    if (!tok) return false;
+    if (verifiedAccessToken && verifiedAccessToken === tok) return true;
+    try {
+      const res = await fetchJSON('/api/access-key/check?token=' + enc(tok));
+      if (res && res.verified) {
+        verifiedAccessToken = tok;
+        return true;
+      }
+    } catch (e) {
+      return false;
+    }
+    setAccessToken('');
+    return false;
+  }
+
+  function renderBatchAccessGate(courseId, onSuccess) {
+    const title = batchTitle(courseId);
+    app.innerHTML =
+      hdr('#/', title) +
+      `<div class="page">
+        <div class="kcard" id="ak_box">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;color:var(--gold)">${ic('key', 22)}<b>Batch Access Key Required</b></div>
+          <p>Is batch ko kholne ke liye pehle apne browser me key verify karein. Neeche "Get Key" par click karke key lein aur yahan paste karein.</p>
+          <div class="kacts" style="margin-bottom:14px">
+            <a class="btn gold sm" id="ak_get" href="${ACCESS_KEY_LINK}" target="_blank" rel="noopener noreferrer">1. Get Key</a>
+          </div>
+          <input id="ak_input" type="text" placeholder="2. Yahan apni key paste karein..." autocomplete="off">
+          <div class="kacts">
+            <button class="btn sm" id="ak_verify" type="button">Verify &amp; Open Batch</button>
+            <button class="btn sm ghost" id="ak_paste" type="button">Paste</button>
+          </div>
+          <div id="ak_msg" style="font-size:13px;color:var(--red);margin-top:10px"></div>
+        </div>
+      </div>`;
+
+    const input = $('#ak_input');
+    const verifyBtn = $('#ak_verify');
+    const pasteBtn = $('#ak_paste');
+    const msgEl = $('#ak_msg');
+
+    if (pasteBtn && input) {
+      pasteBtn.addEventListener('click', async () => {
+        try {
+          const txt = await navigator.clipboard.readText();
+          if (txt) input.value = txt.trim();
+        } catch (e) {
+          msgEl.style.color = 'var(--red)';
+          msgEl.textContent = 'Clipboard blocked hai — key manually paste karein.';
+        }
+      });
+    }
+
+    const doVerify = async () => {
+      const keyVal = (input.value || '').trim();
+      if (!keyVal) {
+        msgEl.style.color = 'var(--red)';
+        msgEl.textContent = 'Pehle key enter karein.';
+        return;
+      }
+      verifyBtn.disabled = true;
+      msgEl.style.color = 'var(--gold2)';
+      msgEl.textContent = 'Key verify ho rahi hai...';
+      try {
+        const res = await fetchJSON('/api/access-key/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: keyVal })
+        });
+        if (!res || !res.verified || !res.token) {
+          throw new Error((res && res.error) || 'Galat key hai! Sahi key daalein.');
+        }
+        setAccessToken(res.token);
+        msgEl.style.color = 'var(--green)';
+        msgEl.textContent = 'Key verified! Batch khul raha hai...';
+        onSuccess();
+      } catch (e) {
+        msgEl.style.color = 'var(--red)';
+        msgEl.textContent = e.message || 'Galat key hai! Sahi key daalein.';
+        verifyBtn.disabled = false;
+      }
+    };
+
+    if (verifyBtn) verifyBtn.addEventListener('click', doVerify);
+    if (input) {
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') doVerify();
+      });
+    }
+  }
+
+  async function openProtectedBatchRoute(courseId, pathArr, classId, tab) {
+    const tok = ++navTok;
+    if (!getAccessToken()) {
+      renderBatchAccessGate(courseId, () => route());
+      return;
+    }
+    const ok = await isBrowserAccessVerified();
+    if (tok !== navTok) return;
+    if (!ok) {
+      renderBatchAccessGate(courseId, () => route());
+      return;
+    }
+    if (classId) {
+      return viewClass(courseId, classId, pathArr);
+    }
+    return viewBatch(courseId, pathArr, tab);
+  }
+
   /* ---------- Views: Batches List ---------- */
   let lq = '';
   let lshown = 24;
@@ -1416,9 +1556,9 @@ body.lock{overflow:hidden}
     if (seg[0] === 'b' && seg[1]) {
       const pathArr = parsePathParam(q.get('path'));
       if (seg[2] === 'c' && seg[3]) {
-        p = viewClass(seg[1], seg[3], pathArr);
+        p = openProtectedBatchRoute(seg[1], pathArr, seg[3], 'content');
       } else {
-        p = viewBatch(seg[1], pathArr, q.get('tab') || 'content');
+        p = openProtectedBatchRoute(seg[1], pathArr, '', q.get('tab') || 'content');
       }
     } else {
       p = viewList();
