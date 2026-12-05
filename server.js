@@ -57,18 +57,34 @@ function writeJsonAtomicSync(filePath, data) {
 
 let libraryState = { mtimeMs: -1, data: null };
 function readLibrary() {
-  const empty = { courses: {}, folders: {}, classes: {}, pdfs: {} };
+  const empty = {
+    courses: {},
+    folders: {},
+    classes: {},
+    pdfs: {},
+    keys: { activeDeviceId: '', verifiedKeys: {}, verifiedDevices: {} },
+  };
   try {
     const stat = fs.statSync(LOCAL_LIBRARY_FILE);
     if (libraryState.data && stat.mtimeMs === libraryState.mtimeMs) {
       return libraryState.data;
     }
     const parsed = JSON.parse(fs.readFileSync(LOCAL_LIBRARY_FILE, 'utf8'));
+    const rawKeys = parsed?.keys && typeof parsed.keys === 'object' ? parsed.keys : {};
     const normalized = {
       courses: parsed?.courses && typeof parsed.courses === 'object' ? parsed.courses : {},
       folders: parsed?.folders && typeof parsed.folders === 'object' ? parsed.folders : {},
       classes: parsed?.classes && typeof parsed.classes === 'object' ? parsed.classes : {},
       pdfs: parsed?.pdfs && typeof parsed.pdfs === 'object' ? parsed.pdfs : {},
+      keys: {
+        activeDeviceId: typeof rawKeys.activeDeviceId === 'string' ? rawKeys.activeDeviceId : '',
+        verifiedKeys:
+          rawKeys.verifiedKeys && typeof rawKeys.verifiedKeys === 'object' ? rawKeys.verifiedKeys : {},
+        verifiedDevices:
+          rawKeys.verifiedDevices && typeof rawKeys.verifiedDevices === 'object'
+            ? rawKeys.verifiedDevices
+            : {},
+      },
     };
     libraryState = { mtimeMs: stat.mtimeMs, data: normalized };
     return normalized;
@@ -229,6 +245,78 @@ function sanitizeSharedRecord(val) {
     out[k] = sanitizeSharedRecord(v);
   }
   return out;
+}
+
+function saveVerifiedSession(lib, { apiKey = '', deviceId = '' }) {
+  if (!lib.keys || typeof lib.keys !== 'object') {
+    lib.keys = { activeDeviceId: '', verifiedKeys: {}, verifiedDevices: {} };
+  }
+  const now = new Date().toISOString();
+  if (deviceId) {
+    const prev = lib.keys.verifiedDevices[deviceId] || {};
+    lib.keys.verifiedDevices[deviceId] = {
+      deviceId,
+      apiKey: apiKey || prev.apiKey || '',
+      verified: true,
+      verifiedAt: prev.verifiedAt || now,
+      lastUsedAt: now,
+    };
+    lib.keys.activeDeviceId = deviceId;
+  }
+  if (apiKey) {
+    const prevKey = lib.keys.verifiedKeys[apiKey] || {};
+    lib.keys.verifiedKeys[apiKey] = {
+      apiKey,
+      deviceId: deviceId || prevKey.deviceId || lib.keys.activeDeviceId || '',
+      verified: true,
+      verifiedAt: prevKey.verifiedAt || now,
+      lastUsedAt: now,
+    };
+  }
+}
+
+function invalidateVerifiedDevice(lib, badDeviceId) {
+  if (!lib.keys || !badDeviceId) return;
+  if (lib.keys.verifiedDevices) delete lib.keys.verifiedDevices[badDeviceId];
+  if (lib.keys.verifiedKeys) {
+    for (const [k, entry] of Object.entries(lib.keys.verifiedKeys)) {
+      if (entry && entry.deviceId === badDeviceId) delete lib.keys.verifiedKeys[k];
+    }
+  }
+  if (lib.keys.activeDeviceId === badDeviceId) {
+    const remaining = Object.keys(lib.keys.verifiedDevices || {});
+    lib.keys.activeDeviceId = remaining.length ? remaining[remaining.length - 1] : '';
+  }
+}
+
+async function fetchBackendWithVerifiedSession(apiPath, clientDeviceId, library) {
+  const candidates = [];
+  if (clientDeviceId) candidates.push(clientDeviceId);
+  const savedActive = library?.keys?.activeDeviceId || '';
+  if (savedActive && savedActive !== clientDeviceId) candidates.push(savedActive);
+  if (!candidates.length) candidates.push('');
+
+  let lastResp = null;
+  for (const candId of candidates) {
+    const resp = await fetchBackend(apiPath, {
+      headers: {
+        Accept: 'application/json',
+        ...(candId ? { 'x-device-id': candId } : {}),
+      },
+    });
+    lastResp = resp;
+    if (resp.status === 511) {
+      if (candId && library?.keys?.verifiedDevices?.[candId]) {
+        await mutateLibrary((lib) => invalidateVerifiedDevice(lib, candId));
+      }
+      continue;
+    }
+    if (resp.ok && candId && !library?.keys?.verifiedDevices?.[candId]) {
+      await mutateLibrary((lib) => saveVerifiedSession(lib, { deviceId: candId }));
+    }
+    return resp;
+  }
+  return lastResp;
 }
 
 async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 15000) {
@@ -455,16 +543,32 @@ app.get('/api/vd', async (req, res) => {
   }
 });
 
-// 3. Key Status / Generate / Verify (proxies lb-backend key endpoints + decrypts genkeyaes)
+// 3. Key Status / Generate / Verify (persists verified key & session in data/library.json)
 app.get('/api/vd/key/status', async (req, res) => {
   try {
     const deviceId = String(req.query.device_id || req.headers['x-device-id'] || '').trim();
-    if (!deviceId) return res.status(400).json({ verified: false, error: 'Missing device_id' });
+    const library = readLibrary();
+    res.setHeader('cache-control', 'no-store');
+
+    if (deviceId && library.keys.verifiedDevices[deviceId]?.verified) {
+      return res.json({ verified: true, device_id: deviceId, _cached: true });
+    }
+    const activeId = library.keys.activeDeviceId;
+    if (activeId && library.keys.verifiedDevices[activeId]?.verified) {
+      return res.json({ verified: true, device_id: activeId, _cached: true });
+    }
+    if (!deviceId) {
+      return res.json({ verified: false });
+    }
+
     const resp = await fetchBackend(`/api/key/status?device_id=${encodeURIComponent(deviceId)}`, {
       headers: { Accept: 'application/json' },
     });
     const data = resp.json ? decryptPayload(resp.json) : { verified: false };
-    res.setHeader('cache-control', 'no-store');
+    if (resp.ok && data && data.verified === true) {
+      await mutateLibrary((lib) => saveVerifiedSession(lib, { deviceId }));
+      return res.json({ ...data, device_id: deviceId });
+    }
     return res.status(resp.status).json(data);
   } catch (err) {
     console.error('Key status error:', err);
@@ -498,13 +602,33 @@ app.post('/api/vd/key/verify', async (req, res) => {
     if (!deviceId || !apiKey) {
       return res.status(400).json({ error: 'device_id and api_key are required' });
     }
+
+    const library = readLibrary();
+    res.setHeader('cache-control', 'no-store');
+    const cachedKey = library.keys.verifiedKeys[apiKey];
+    if (cachedKey && cachedKey.verified) {
+      const targetDevice = cachedKey.deviceId || library.keys.activeDeviceId || deviceId;
+      await mutateLibrary((lib) =>
+        saveVerifiedSession(lib, { apiKey, deviceId: targetDevice })
+      );
+      return res.json({
+        verified: true,
+        success: true,
+        device_id: targetDevice,
+        _cached: true,
+      });
+    }
+
     const resp = await fetchBackend('/api/key/verify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ device_id: deviceId, api_key: apiKey }),
     });
     const data = resp.json ? decryptPayload(resp.json) : { error: 'Invalid response' };
-    res.setHeader('cache-control', 'no-store');
+    if (resp.ok && data && !data.error) {
+      await mutateLibrary((lib) => saveVerifiedSession(lib, { apiKey, deviceId }));
+      return res.json({ ...data, verified: true, device_id: deviceId });
+    }
     return res.status(resp.status).json(data);
   } catch (err) {
     console.error('Key verify error:', err);
@@ -512,7 +636,7 @@ app.post('/api/vd/key/verify', async (req, res) => {
   }
 });
 
-// 4. Class Video Details & PDF Details (checks saved JSON first; saves permanently once fetched)
+// 4. Class Video Details & PDF Details (checks saved JSON first; uses verified session & saves permanently)
 app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
   try {
     const { courseId, classId } = req.params;
@@ -529,17 +653,13 @@ app.get('/api/vd/:courseId/classes/:classId', async (req, res) => {
     }
 
     const deviceId = String(req.headers['x-device-id'] || req.query.device_id || '').trim();
-    const resp = await fetchBackend(
+    const resp = await fetchBackendWithVerifiedSession(
       `/api/vd/${encodeURIComponent(courseId)}/classes/${encodeURIComponent(classId)}`,
-      {
-        headers: {
-          Accept: 'application/json',
-          ...(deviceId ? { 'x-device-id': deviceId } : {}),
-        },
-      }
+      deviceId,
+      library
     );
     res.setHeader('cache-control', 'no-store');
-    if (resp.status === 511) {
+    if (!resp || resp.status === 511) {
       return res.status(511).json({ error: 'unauthorized access', needsKey: true });
     }
     if (!resp.json) {
@@ -591,17 +711,13 @@ app.get('/api/vd/:courseId/pdfs/:pdfId', async (req, res) => {
     }
 
     const deviceId = String(req.headers['x-device-id'] || req.query.device_id || '').trim();
-    const resp = await fetchBackend(
+    const resp = await fetchBackendWithVerifiedSession(
       `/api/vd/${encodeURIComponent(courseId)}/pdfs/${encodeURIComponent(pdfId)}`,
-      {
-        headers: {
-          Accept: 'application/json',
-          ...(deviceId ? { 'x-device-id': deviceId } : {}),
-        },
-      }
+      deviceId,
+      library
     );
     res.setHeader('cache-control', 'no-store');
-    if (resp.status === 511) {
+    if (!resp || resp.status === 511) {
       return res.status(511).json({ error: 'unauthorized access', needsKey: true });
     }
     if (!resp.json) {

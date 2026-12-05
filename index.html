@@ -232,6 +232,13 @@ body.lock{overflow:hidden}
 
   const qNum = (q) => parseInt(String(q), 10) || 0;
 
+  function setDeviceId(id) {
+    if (!id) return '';
+    try { localStorage.setItem('device_id', id); } catch (e) {}
+    try { document.cookie = 'device_id=' + encodeURIComponent(id) + '; path=/; max-age=31536000; SameSite=Lax'; } catch (e) {}
+    return id;
+  }
+
   function getDeviceId() {
     let id = '';
     try { id = localStorage.getItem('device_id') || ''; } catch (e) {}
@@ -245,9 +252,7 @@ body.lock{overflow:hidden}
       const hex = Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
       id = 'device-' + hex;
     }
-    try { localStorage.setItem('device_id', id); } catch (e) {}
-    try { document.cookie = 'device_id=' + encodeURIComponent(id) + '; path=/; max-age=31536000; SameSite=Lax'; } catch (e) {}
-    return id;
+    return setDeviceId(id);
   }
 
   /* ---------- Icons ---------- */
@@ -899,6 +904,7 @@ body.lock{overflow:hidden}
           body: JSON.stringify({ device_id: devId, api_key: key })
         });
         if (res.error) throw new Error(res.error);
+        if (res.device_id) setDeviceId(res.device_id);
         verMsg.style.color = 'var(--green)';
         verMsg.textContent = 'Verified! Video aur PDF load ho raha hai...';
         onSuccess();
@@ -1552,6 +1558,11 @@ body.lock{overflow:hidden}
   })();
 
   /* ---------- Boot ---------- */
+  fetchJSON('/api/vd/key/status?device_id=' + enc(getDeviceId()))
+    .then((res) => {
+      if (res && res.verified && res.device_id) setDeviceId(res.device_id);
+    })
+    .catch(() => {});
   route();
 })();
 </script>

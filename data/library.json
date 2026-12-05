@@ -2,5 +2,10 @@
   "courses": {},
   "folders": {},
   "classes": {},
-  "pdfs": {}
+  "pdfs": {},
+  "keys": {
+    "activeDeviceId": "",
+    "verifiedKeys": {},
+    "verifiedDevices": {}
+  }
 }
